@@ -1,13 +1,15 @@
-// Real-time fuel-reach contour solver projected directly onto the valley terrain around RWY 09.
+// Real world-scale fuel-reach contour solver projected directly onto the valley floor around RWY 09.
+
+export const WORLD_KM_PER_METER = 0.005; // Consistent tactical scale: 200 world meters = 1.0 km
 
 export function computeFuelRange(flight, aircraft, runwayCenter, wind = { x: 0, z: 0 }) {
   const thr = Math.max(0.18, flight.throttle);
   const thrSq = thr * thr;
-  const burnRate = aircraft.fuelBurnBase + (aircraft.fuelBurnFull - aircraft.fuelBurnBase) * (0.35 * thr + 0.65 * thrSq);
+  const gearTax = 1 + (flight.aeroEffects?.gearDrag || 0) * 0.025;
+  const burnRate = (aircraft.fuelBurnBase + (aircraft.fuelBurnFull - aircraft.fuelBurnBase) * (0.35 * thr + 0.65 * thrSq)) * gearTax;
 
-  // Economical throttle (0.48) benchmark for "THROTTLE BACK +X.X KM" advisory
   const ecoThr = 0.48;
-  const ecoBurn = aircraft.fuelBurnBase + (aircraft.fuelBurnFull - aircraft.fuelBurnBase) * (0.35 * ecoThr + 0.65 * ecoThr * ecoThr);
+  const ecoBurn = (aircraft.fuelBurnBase + (aircraft.fuelBurnFull - aircraft.fuelBurnBase) * (0.35 * ecoThr + 0.65 * ecoThr * ecoThr)) * gearTax;
 
   const enduranceSec = flight.fuel / Math.max(0.15, burnRate);
   const ecoEnduranceSec = flight.fuel / Math.max(0.15, ecoBurn);
@@ -15,33 +17,31 @@ export function computeFuelRange(flight, aircraft, runwayCenter, wind = { x: 0, 
   const airspeedMps = Math.max(26, flight.speedMps);
   const ecoSpeedMps = aircraft.cruiseKts * 0.46;
 
-  // Map scale: 1 world meter = 0.0042 km tactical valley scale for clear readable range rings
-  const currentRangeMeters = Math.min(1450, Math.max(90, enduranceSec * airspeedMps * 0.24));
-  const ecoRangeMeters = Math.min(1650, Math.max(110, ecoEnduranceSec * ecoSpeedMps * 0.24));
+  // Directly tied to real world distance traveled before dry tanks (capped within valley basin)
+  const rangeScale = 0.19;
+  const currentRangeMeters = Math.min(920, Math.max(85, enduranceSec * airspeedMps * rangeScale));
+  const ecoRangeMeters = Math.min(1150, Math.max(105, ecoEnduranceSec * ecoSpeedMps * rangeScale));
 
   const dxRwy = runwayCenter.x - flight.x;
   const dzRwy = runwayCenter.z - flight.z;
   const distToRunwayMeters = Math.hypot(dxRwy, dzRwy);
 
-  // Wind drift shifts the effective reach envelope downwind
-  const windOffsetX = wind.x * enduranceSec * 0.14;
-  const windOffsetZ = wind.z * enduranceSec * 0.14;
-
+  const windOffsetX = wind.x * enduranceSec * 0.12;
+  const windOffsetZ = wind.z * enduranceSec * 0.12;
   const effectiveDistMeters = Math.hypot(dxRwy - windOffsetX, dzRwy - windOffsetZ);
   const marginMeters = currentRangeMeters - effectiveDistMeters;
   const inReach = marginMeters >= 0;
 
-  const kmScale = 0.0045;
-  const gainKm = Math.max(0.2, (ecoRangeMeters - currentRangeMeters) * kmScale);
-  const rangeKm = currentRangeMeters * kmScale;
-  const distRwyKm = distToRunwayMeters * kmScale;
+  const rangeKm = currentRangeMeters * WORLD_KM_PER_METER;
+  const distRwyKm = distToRunwayMeters * WORLD_KM_PER_METER;
+  const gainKm = Math.max(0.2, (ecoRangeMeters - currentRangeMeters) * WORLD_KM_PER_METER);
 
   let statusTag = 'RWY 09 IN REACH';
   let severity = 'ok';
   if (!inReach) {
     statusTag = `RWY 09 · THROTTLE BACK +${gainKm.toFixed(1)} KM`;
     severity = 'danger';
-  } else if (marginMeters < 140 || flight.throttle > 0.85) {
+  } else if (marginMeters < 140 || flight.throttle > 0.84) {
     statusTag = `RWY 09 · THROTTLE BACK +${gainKm.toFixed(1)} KM`;
     severity = 'warn';
   }

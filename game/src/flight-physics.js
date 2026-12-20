@@ -1,281 +1,130 @@
-// 6-DOF atmospheric flight dynamics with throttle discipline, stall envelope, wind drift, and 3-zone airframe damage.
+// 6-DOF flight dynamics: Wet Runway Grip (+45% braking dist), Damage-Alters-Flight (WING roll drift,
+// TAIL yaw oscillation, GEAR drag/bounce), true G-load Accelerated Stall, and strict AGL=0 touchdown sync.
 
-const KTS_PER_MPS = 1.94384;
-const MPS_PER_KTS = 1 / KTS_PER_MPS;
-const FT_PER_M = 3.28084;
-const GRAVITY = 9.81;
+const KTS_PER_MPS = 1.94384, MPS_PER_KTS = 1 / KTS_PER_MPS, FT_PER_M = 3.28084, GRAVITY = 9.81;
 
 export function createFlightState(aircraft, spawn = {}) {
-  const startSpeedKts = spawn.speedKts ?? aircraft.cruiseKts;
-  const speedMps = startSpeedKts * MPS_PER_KTS;
-  const headingRad = spawn.headingRad ?? 0;
+  const spdKts = spawn.speedKts ?? aircraft.cruiseKts, spdMps = spdKts * MPS_PER_KTS, hdg = spawn.headingRad ?? 0;
+  const onG = Boolean(spawn.onGround);
   return {
-    aircraftId: aircraft.id,
-    x: spawn.x ?? 0,
-    y: spawn.y ?? 145,
-    z: spawn.z ?? 520,
-    vx: Math.sin(headingRad) * speedMps,
-    vy: spawn.vy ?? 0,
-    vz: -Math.cos(headingRad) * speedMps,
-    heading: headingRad, // 0 = North (-Z), PI/2 = East (+X)
-    pitch: spawn.pitch ?? 0,
-    roll: spawn.roll ?? 0,
-    pitchRate: 0,
-    rollRate: 0,
-    yawRate: 0,
-    throttle: spawn.throttle ?? 0.68,
-    flaps: spawn.flaps ?? 0, // 0 = clean, 0.5 = approach 50%
-    speedMps,
-    iasKts: startSpeedKts,
-    vsiMps: spawn.vy ?? 0,
-    vsiKts: (spawn.vy ?? 0) * KTS_PER_MPS,
-    aglMeters: 80,
-    mslFeet: Math.round((spawn.y ?? 145) * FT_PER_M),
-    aglFeet: 260,
-    fuel: spawn.fuel ?? aircraft.fuelMax,
-    fuelMax: aircraft.fuelMax,
-    hull: spawn.hull ?? aircraft.hullMax,
-    hullMax: aircraft.hullMax,
-    flares: spawn.flares ?? aircraft.flaresMax,
-    flaresMax: aircraft.flaresMax,
-    stallWarning: false,
-    stalled: false,
-    onGround: false,
-    landed: false,
-    crashed: false,
-    propAngle: 0,
-    gLoad: 1.0,
-    inRainTurbulence: false,
-    zones: {
-      gear: { health: 100, status: 'OK' },
-      wing: { health: 100, status: 'OK' },
-      tail: { health: 100, status: 'OK' },
-    },
+    aircraftId: aircraft.id, x: spawn.x ?? 0, y: spawn.y ?? 145, z: spawn.z ?? 520,
+    vx: Math.sin(hdg) * spdMps, vy: spawn.vy ?? 0, vz: -Math.cos(hdg) * spdMps,
+    heading: hdg, pitch: spawn.pitch ?? 0, roll: spawn.roll ?? 0, pitchRate: 0, rollRate: 0, yawRate: 0,
+    throttle: spawn.throttle ?? 0.68, flaps: spawn.flaps ?? 0, speedMps: spdMps, iasKts: spdKts,
+    vsiMps: spawn.vy ?? 0, vsiKts: (spawn.vy ?? 0) * KTS_PER_MPS, aglMeters: onG ? 0 : 80,
+    mslFeet: Math.round((spawn.y ?? 145) * FT_PER_M), aglFeet: onG ? 0 : 260,
+    fuel: spawn.fuel ?? aircraft.fuelMax, fuelMax: aircraft.fuelMax, hull: spawn.hull ?? aircraft.hullMax, hullMax: aircraft.hullMax,
+    flares: spawn.flares ?? aircraft.flaresMax, flaresMax: aircraft.flaresMax,
+    stallWarning: false, stalled: false, onGround: onG, landed: false, crashed: false, propAngle: 0,
+    gLoad: 1 / Math.max(0.28, Math.cos(spawn.roll ?? 0)), inRainTurbulence: false, runwayWetness: spawn.runwayWetness ?? 0,
+    aeroEffects: { rollDrift: 0, yawOsc: 0, gearDrag: 0, label: 'NOMINAL TRIM' },
+    zones: { gear: { health: 100, status: 'OK' }, wing: { health: 100, status: 'OK' }, tail: { health: 100, status: 'OK' } },
     lastImpact: null,
   };
 }
 
-export function getStallSpeedKts(aircraft, flaps) {
-  return flaps >= 0.25 ? aircraft.stallFlapsKts : aircraft.stallCleanKts;
+export const getBaseStallKts = (aircraft, flaps) => (flaps >= 0.25 ? aircraft.stallFlapsKts : aircraft.stallCleanKts);
+export function getAcceleratedStallKts(aircraft, flaps, rollRad, wingHealth = 100) {
+  const gLoad = 1 / Math.max(0.28, Math.cos(Math.abs(rollRad)));
+  const base = getBaseStallKts(aircraft, flaps);
+  return { base, gLoad, eff: base * Math.sqrt(Math.max(1, gLoad)) * (1 + Math.max(0, 1 - wingHealth / 100) * 0.12) };
 }
-
-export function getZoneStatus(health) {
-  if (health >= 70) return 'OK';
-  if (health >= 35) return 'WARN';
-  return 'FAIL';
-}
+export const getZoneStatus = (h) => (h >= 72 ? 'OK' : h >= 36 ? 'WARN' : 'FAIL');
 
 export function applyZoneDamage(state, zone, amount, aircraft) {
-  const scaled = amount / Math.max(0.65, aircraft.armorFactor);
-  const z = state.zones[zone];
-  if (!z) return;
-  z.health = Math.max(0, Math.round(z.health - scaled));
+  const z = state.zones[zone]; if (!z) return;
+  z.health = Math.max(0, Math.round(z.health - amount / Math.max(0.65, aircraft.armorFactor)));
   z.status = getZoneStatus(z.health);
-  const avg = (state.zones.gear.health + state.zones.wing.health + state.zones.tail.health) / 3;
-  state.hull = Math.max(0, Math.min(state.hullMax, (avg / 100) * state.hullMax));
+  state.hull = Math.max(0, Math.min(state.hullMax, ((state.zones.gear.health + state.zones.wing.health + state.zones.tail.health) / 300) * state.hullMax));
 }
 
-export function stepFlightPhysics(state, controls, aircraft, world, weatherWind, dt) {
+export function computeAeroDamageEffects(zones, elapsed) {
+  const wd = Math.max(0, (85 - zones.wing.health) / 85), td = Math.max(0, (85 - zones.tail.health) / 85), gd = Math.max(0, (85 - zones.gear.health) / 85);
+  const tags = [];
+  if (wd > 0.05) tags.push('WING ROLL DRIFT');
+  if (td > 0.05) tags.push('TAIL YAW OSC');
+  if (gd > 0.05) tags.push('GEAR +DRAG');
+  return { rollDrift: wd * 0.34, yawOsc: Math.sin(elapsed * 5.2) * td * 0.26, gearDrag: gd * 6.4, label: tags.length ? tags.join(' · ') : 'NOMINAL TRIM' };
+}
+
+export function stepFlightPhysics(state, ctrl, craft, world, wind, wet, elapsed, dt) {
+  state.runwayWetness = wet;
+  state.aeroEffects = computeAeroDamageEffects(state.zones, elapsed);
   if (state.crashed) {
-    state.speedMps *= Math.max(0, 1 - dt * 2.5);
-    state.iasKts = state.speedMps * KTS_PER_MPS;
-    state.vsiMps = 0;
-    state.vsiKts = 0;
-    return { event: null };
+    state.speedMps *= Math.max(0, 1 - dt * 2.5); state.iasKts = state.speedMps * KTS_PER_MPS;
+    state.vsiMps = state.vsiKts = state.aglMeters = state.aglFeet = 0; return { event: null };
   }
+  const td = (ctrl.throttleUp ? 1 : 0) - (ctrl.throttleDown ? 1 : 0);
+  if (td !== 0) state.throttle = Math.max(0, Math.min(1, state.throttle + td * dt * 0.55));
+  if (state.fuel <= 0.01) { state.fuel = 0; state.throttle = Math.max(0, state.throttle - dt * 1.4); }
 
-  // Throttle response with smooth lag
-  const thrDelta = (controls.throttleUp ? 1 : 0) - (controls.throttleDown ? 1 : 0);
-  if (thrDelta !== 0) {
-    state.throttle = Math.max(0, Math.min(1, state.throttle + thrDelta * dt * 0.55));
-  }
-  if (state.fuel <= 0.01) {
-    state.fuel = 0;
-    state.throttle = Math.max(0, state.throttle - dt * 1.4);
-  }
+  const burn = (state.onGround ? craft.fuelBurnBase * 0.25 : craft.fuelBurnBase + (craft.fuelBurnFull - craft.fuelBurnBase) * (0.35 * state.throttle + 0.65 * state.throttle * state.throttle)) * (1 + state.aeroEffects.gearDrag * 0.025);
+  state.fuel = Math.max(0, state.fuel - burn * dt);
 
-  // Fuel consumption curve: throttling back sharply extends range
-  const thrCurve = state.throttle * state.throttle;
-  const burnPerSec = state.onGround
-    ? aircraft.fuelBurnBase * 0.25
-    : aircraft.fuelBurnBase + (aircraft.fuelBurnFull - aircraft.fuelBurnBase) * (0.35 * state.throttle + 0.65 * thrCurve);
-  state.fuel = Math.max(0, state.fuel - burnPerSec * dt);
-
-  // Control authority scales with airspeed & wing/tail integrity
-  const speedAuthority = Math.max(0.32, Math.min(1.25, state.iasKts / aircraft.cruiseKts));
-  const wingAuth = 0.55 + 0.45 * (state.zones.wing.health / 100);
-  const tailAuth = 0.55 + 0.45 * (state.zones.tail.health / 100);
-
-  const targetRollRate = controls.roll * aircraft.rollRate * speedAuthority * wingAuth;
-  const targetPitchRate = controls.pitch * aircraft.pitchRate * speedAuthority * tailAuth;
-  const targetYawRate = controls.yaw * 0.72 * tailAuth;
-
-  // Inertial smoothing on roll & pitch
-  const dampRoll = Math.min(1, dt * 6.5);
-  const dampPitch = Math.min(1, dt * 6.0);
-  state.rollRate += (targetRollRate - state.rollRate) * dampRoll;
-  state.pitchRate += (targetPitchRate - state.pitchRate) * dampPitch;
-  state.yawRate += (targetYawRate - state.yawRate) * Math.min(1, dt * 5.0);
+  const sAuth = Math.max(0.32, Math.min(1.25, state.iasKts / craft.cruiseKts));
+  const wAuth = 0.52 + 0.48 * (state.zones.wing.health / 100), tAuth = 0.52 + 0.48 * (state.zones.tail.health / 100);
+  state.rollRate += (ctrl.roll * craft.rollRate * sAuth * wAuth + (state.onGround ? 0 : state.aeroEffects.rollDrift) - state.rollRate) * Math.min(1, dt * 6.5);
+  state.pitchRate += (ctrl.pitch * craft.pitchRate * sAuth * tAuth - state.pitchRate) * Math.min(1, dt * 6);
+  state.yawRate += (ctrl.yaw * 0.72 * tAuth + (state.onGround ? 0 : state.aeroEffects.yawOsc) - state.yawRate) * Math.min(1, dt * 5);
 
   state.roll = Math.max(-1.18, Math.min(1.18, state.roll + state.rollRate * dt));
-  if (Math.abs(controls.roll) < 0.05 && !state.onGround) {
-    state.roll *= Math.max(0, 1 - dt * 0.45);
-  }
+  if (Math.abs(ctrl.roll) < 0.05 && !state.onGround && state.aeroEffects.rollDrift === 0) state.roll *= Math.max(0, 1 - dt * 0.45);
   state.pitch = Math.max(-0.58, Math.min(0.54, state.pitch + state.pitchRate * dt));
-  if (Math.abs(controls.pitch) < 0.05 && !state.onGround) {
-    state.pitch += (0.02 - state.pitch) * Math.min(1, dt * 0.55);
-  }
+  if (Math.abs(ctrl.pitch) < 0.05 && !state.onGround) state.pitch += (0.02 - state.pitch) * Math.min(1, dt * 0.55);
 
-  // Coordinated bank-to-turn heading change
-  const bankTurn = Math.sin(state.roll) * aircraft.turnRate * 0.88 * (0.65 + 0.35 * wingAuth);
-  state.heading = (state.heading + (bankTurn + state.yawRate) * dt + Math.PI * 2) % (Math.PI * 2);
+  const hydroSlip = state.onGround && wet > 0.35 && state.iasKts > 38 ? Math.sin(elapsed * 3.8) * wet * 0.12 : 0;
+  state.heading = (state.heading + (Math.sin(state.roll) * craft.turnRate * 0.88 * (0.65 + 0.35 * wAuth) + state.yawRate + hydroSlip) * dt + Math.PI * 2) % (Math.PI * 2);
 
-  // Longitudinal speed: thrust vs drag + gravity component on pitch
-  const stallKts = getStallSpeedKts(aircraft, state.flaps);
-  const flapDrag = state.flaps * 11.5;
-  const bankDrag = Math.abs(Math.sin(state.roll)) * 4.2;
-  const thrustAccel = state.fuel > 0 ? state.throttle * aircraft.maxThrust : 0;
-  const maxMps = aircraft.maxKts * MPS_PER_KTS;
-  const aeroDrag = 0.0044 * state.speedMps * state.speedMps + flapDrag * 0.22 + bankDrag * 0.18;
-  const pitchGravity = -Math.sin(state.pitch) * GRAVITY * 0.78;
-  const groundBrake = state.onGround ? (controls.brake ? 14.5 : 3.2) : 0;
-
-  let nextSpeed = state.speedMps + (thrustAccel * 0.38 - aeroDrag + pitchGravity - groundBrake) * dt;
-  nextSpeed = Math.max(state.onGround ? 0 : 12, Math.min(maxMps * 1.12, nextSpeed));
-  state.speedMps = nextSpeed;
+  const st = getAcceleratedStallKts(craft, state.flaps, state.roll, state.zones.wing.health);
+  state.gLoad = st.gLoad;
+  const drag = 0.0044 * state.speedMps * state.speedMps + (state.flaps * 11.5 + state.aeroEffects.gearDrag) * 0.22 + Math.abs(Math.sin(state.roll)) * 0.76;
+  const gBrake = state.onGround ? (ctrl.brake ? 14.5 : 3.4) / (1 + wet * 0.45) : 0;
+  state.speedMps = Math.max(state.onGround ? 0 : 12, Math.min(craft.maxKts * MPS_PER_KTS * 1.12, state.speedMps + ((state.fuel > 0 ? state.throttle * craft.maxThrust * 0.38 : 0) - drag - Math.sin(state.pitch) * GRAVITY * 0.78 - gBrake) * dt));
   state.iasKts = state.speedMps * KTS_PER_MPS;
 
-  // Stall envelope & vertical velocity (guarantees |vsi| <= total speed!)
-  state.stallWarning = !state.onGround && state.iasKts < stallKts + 7;
-  state.stalled = !state.onGround && state.iasKts < stallKts;
-
-  const liftFactor = Math.min(1.25, (state.iasKts / Math.max(20, stallKts)) ** 1.65) * Math.cos(state.roll * 0.85);
-  const flapLiftBonus = state.flaps * 0.16;
+  state.stallWarning = !state.onGround && state.iasKts < st.eff + 6.5;
+  state.stalled = !state.onGround && state.iasKts < st.eff;
   let climbSin = Math.sin(state.pitch);
-  if (state.stalled) {
-    const stallDeficit = Math.min(1, (stallKts - state.iasKts) / 14);
-    climbSin = Math.min(climbSin, -0.26 - 0.32 * stallDeficit);
-    state.pitch = Math.max(-0.5, state.pitch - dt * 0.45 * stallDeficit);
-  } else {
-    const sinkBias = Math.max(0, 0.96 - (liftFactor + flapLiftBonus)) * 0.36;
-    climbSin -= sinkBias;
-  }
-
-  // Clamp climbSin so vertical speed NEVER exceeds total speed (physics consistency!)
+  if (state.stalled) { const def = Math.min(1, (st.eff - state.iasKts) / 14); climbSin = Math.min(climbSin, -0.26 - 0.32 * def); state.pitch = Math.max(-0.5, state.pitch - dt * 0.45 * def); }
+  else climbSin -= Math.max(0, 0.96 - (Math.min(1.25, (state.iasKts / Math.max(20, st.eff)) ** 1.65) + state.flaps * 0.16)) * 0.36;
   climbSin = Math.max(-0.82, Math.min(0.72, climbSin));
-  const horizCos = Math.sqrt(Math.max(0.08, 1 - climbSin * climbSin));
 
-  const windX = weatherWind ? weatherWind.x : 0;
-  const windZ = weatherWind ? weatherWind.z : 0;
-  const rainSink = state.inRainTurbulence ? -1.4 : 0;
+  const cVy = Math.max(-state.speedMps * 0.92, Math.min(state.speedMps * 0.85, state.speedMps * climbSin + (state.inRainTurbulence ? -1.4 : 0)));
+  const hSpd = Math.sqrt(Math.max(0, state.speedMps * state.speedMps - cVy * cVy));
+  state.vx = Math.sin(state.heading) * hSpd + (wind?.x || 0); state.vz = -Math.cos(state.heading) * hSpd + (wind?.z || 0);
+  state.vy = state.onGround ? Math.max(0, cVy) : cVy;
+  state.x = Math.max(-(world.halfSize - 120), Math.min(world.halfSize - 120, state.x + state.vx * dt));
+  state.z = Math.max(-(world.halfSize - 120), Math.min(world.halfSize - 120, state.z + state.vz * dt));
+  state.y = Math.min(540, state.y + state.vy * dt);
 
-  const rawVy = state.speedMps * climbSin + rainSink;
-  const clampedVy = Math.max(-state.speedMps * 0.92, Math.min(state.speedMps * 0.85, rawVy));
-  const horizSpeed = Math.sqrt(Math.max(0, state.speedMps * state.speedMps - clampedVy * clampedVy)) || state.speedMps * horizCos;
-
-  state.vx = Math.sin(state.heading) * horizSpeed + windX;
-  state.vz = -Math.cos(state.heading) * horizSpeed + windZ;
-  state.vy = state.onGround ? Math.max(0, clampedVy) : clampedVy;
-
-  state.x += state.vx * dt;
-  state.y += state.vy * dt;
-  state.z += state.vz * dt;
-
-  // Keep inside valley operational basin softly
-  const bound = world.halfSize - 120;
-  state.x = Math.max(-bound, Math.min(bound, state.x));
-  state.z = Math.max(-bound, Math.min(bound, state.z));
-  state.y = Math.min(540, state.y);
-
-  // Recompute total airspeed & VSI consistently so total_kts >= abs(vsi_kts) ALWAYS
-  const totalMps = Math.hypot(horizSpeed, state.vy);
-  state.speedMps = totalMps;
-  state.iasKts = totalMps * KTS_PER_MPS;
-  state.vsiMps = state.vy;
-  state.vsiKts = state.vy * KTS_PER_MPS;
-  state.gLoad = 1 / Math.max(0.35, Math.cos(state.roll));
+  state.speedMps = Math.hypot(hSpd, state.vy); state.iasKts = state.speedMps * KTS_PER_MPS;
+  state.vsiMps = state.vy; state.vsiKts = state.vy * KTS_PER_MPS;
   state.propAngle = (state.propAngle + dt * (18 + state.throttle * 42)) % (Math.PI * 2);
 
-  const groundY = world.getTerrainHeight(state.x, state.z);
-  state.aglMeters = Math.max(0, state.y - groundY - 2.1);
-  state.mslFeet = Math.round(state.y * FT_PER_M);
-  state.aglFeet = Math.round(state.aglMeters * FT_PER_M);
+  const gY = world.getTerrainHeight(state.x, state.z), wh = 1.95;
+  state.aglMeters = Math.max(0, state.y - gY - wh); state.mslFeet = Math.round(state.y * FT_PER_M);
+  state.aglFeet = state.onGround ? 0 : Math.round(state.aglMeters * FT_PER_M);
 
-  // Ground / runway contact check
-  if (state.y <= groundY + 2.15) {
-    const onRunway = world.isOnRunway(state.x, state.z);
-    const sinkMps = Math.abs(Math.min(0, state.vsiMps));
-    const bankDeg = Math.abs((state.roll * 180) / Math.PI);
-    const headingErrorDeg = world.getRunwayAlignmentDeg(state.heading);
-
-    state.y = groundY + 2.15;
-
-    const safeTouchdown =
-      onRunway &&
-      sinkMps <= 6.2 &&
-      bankDeg <= 18 &&
-      headingErrorDeg <= 28 &&
-      state.iasKts <= aircraft.cruiseKts * 1.12;
-
-    if (safeTouchdown) {
-      const firstContact = !state.onGround;
-      state.onGround = true;
-      state.roll *= 0.7;
-      state.pitch = Math.max(-0.04, Math.min(0.14, state.pitch));
-      state.vy = 0;
-      state.vsiMps = 0;
-      state.vsiKts = 0;
-      if (firstContact) {
-        if (sinkMps > 3.6) applyZoneDamage(state, 'gear', (sinkMps - 3.2) * 11, aircraft);
-        state.lastImpact = {
-          type: 'touchdown',
-          onRunway: true,
-          sinkMps,
-          vsiKts: -sinkMps * KTS_PER_MPS,
-          totalKts: Math.max(state.iasKts, sinkMps * KTS_PER_MPS + 4),
-          bankDeg,
-          pitchDeg: (state.pitch * 180) / Math.PI,
-          headingErrorDeg,
-          flaps: state.flaps,
-          stalled: state.stalled,
-          stallCleanKts: aircraft.stallCleanKts,
-          stallFlapsKts: aircraft.stallFlapsKts,
-          fuelPct: (state.fuel / state.fuelMax) * 100,
-          hullPct: (state.hull / state.hullMax) * 100,
-        };
+  if (state.y <= gY + wh + 0.08) {
+    const onRwy = world.isOnRunway(state.x, state.z), sink = Math.abs(Math.min(0, state.vsiMps)), bank = Math.abs((state.roll * 180) / Math.PI), align = world.getRunwayAlignmentDeg(state.heading);
+    const safe = onRwy && sink <= 6.2 && bank <= 18 && align <= 28 && state.iasKts <= craft.cruiseKts * 1.15;
+    if (safe) {
+      const first = !state.onGround;
+      if (first && state.zones.gear.health < 75 && sink > 2) { state.y = gY + wh + 0.6; state.vy = Math.min(4.2, sink * 0.55); applyZoneDamage(state, 'gear', 14, craft); return { event: 'gear_bounce' }; }
+      state.y = gY + wh; state.onGround = true; state.aglMeters = state.aglFeet = state.vy = state.vsiMps = state.vsiKts = 0;
+      state.roll *= 0.68; state.pitch = Math.max(-0.02, Math.min(0.1, state.pitch));
+      if (first) {
+        if (sink > 3.5) applyZoneDamage(state, 'gear', (sink - 3) * 11, craft);
+        state.lastImpact = { type: 'touchdown', onRunway: true, sinkMps: sink, vsiKts: -sink * KTS_PER_MPS, totalKts: Math.max(state.iasKts, sink * KTS_PER_MPS + 4), bankDeg: bank, pitchDeg: (state.pitch * 180) / Math.PI, headingErrorDeg: align, flaps: state.flaps, stalled: state.stalled, gLoad: state.gLoad, runwayWetness: wet };
         return { event: 'touchdown', impact: state.lastImpact };
       }
-      if (state.iasKts < 14 && state.throttle < 0.15 && !state.landed) {
-        state.landed = true;
-        return { event: 'landed', impact: state.lastImpact };
-      }
+      if (state.iasKts < 14 && state.throttle < 0.15 && !state.landed) { state.landed = true; return { event: 'landed', impact: state.lastImpact }; }
     } else if (!state.onGround) {
-      state.crashed = true;
-      applyZoneDamage(state, 'gear', 78, aircraft);
-      applyZoneDamage(state, 'wing', bankDeg > 16 ? 86 : 54, aircraft);
-      applyZoneDamage(state, 'tail', sinkMps > 5 ? 64 : 38, aircraft);
-      const totalKts = Math.max(state.iasKts, sinkMps * KTS_PER_MPS + 1.5);
-      state.lastImpact = {
-        type: 'crash',
-        onRunway,
-        sinkMps,
-        vsiKts: -sinkMps * KTS_PER_MPS,
-        totalKts,
-        bankDeg,
-        pitchDeg: (state.pitch * 180) / Math.PI,
-        headingErrorDeg,
-        flaps: state.flaps,
-        stalled: state.stalled,
-        stallCleanKts: aircraft.stallCleanKts,
-        stallFlapsKts: aircraft.stallFlapsKts,
-        fuelPct: (state.fuel / state.fuelMax) * 100,
-        hullPct: (state.hull / state.hullMax) * 100,
-      };
+      state.y = gY + wh; state.aglMeters = state.aglFeet = 0; state.crashed = true;
+      applyZoneDamage(state, 'gear', 80, craft); applyZoneDamage(state, 'wing', bank > 16 ? 88 : 56, craft); applyZoneDamage(state, 'tail', sink > 5 ? 66 : 40, craft);
+      state.lastImpact = { type: 'crash', onRunway: onRwy, sinkMps: sink, vsiKts: -sink * KTS_PER_MPS, totalKts: Math.max(state.iasKts, sink * KTS_PER_MPS + 1.5), bankDeg: bank, pitchDeg: (state.pitch * 180) / Math.PI, headingErrorDeg: align, flaps: state.flaps, stalled: state.stalled, gLoad: state.gLoad, runwayWetness: wet };
       return { event: 'crash', impact: state.lastImpact };
     }
-  } else {
-    state.onGround = false;
-  }
-
+  } else state.onGround = false;
   return { event: null };
 }
