@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SKYSEED — Cloud-Seeding Flight Operations</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="flight-canvas"></canvas>
+
+  <div id="hud-layer">
+    <div id="mission-pill" class="glass-pill"></div>
+
+    <div id="compass-wrap">
+      <div class="compass-window">
+        <div id="compass-tape"></div>
+      </div>
+      <div class="hdg-pill">HDG <strong id="hdg-value">028</strong></div>
+    </div>
+
+    <div id="fuel-range-pill" class="range-pill ok"></div>
+
+    <div id="chain-pill" class="chain-pill"></div>
+
+    <div id="sky-marker" class="world-marker fire-marker"></div>
+    <div id="rwy-marker" class="world-marker rwy-marker"></div>
+
+    <div id="stall-alert">STALL · ADD THROTTLE / LOWER NOSE</div>
+    <div id="popup-stack"></div>
+    <div id="touchdown-banner"></div>
+
+    <div id="craft-selector"></div>
+
+    <div id="avionics-strip">
+      <div class="av-cell"><span>IAS</span><strong id="ias-val">86 KT</strong></div>
+      <div class="av-cell"><span>AGL</span><strong id="agl-val">260 FT</strong></div>
+      <div class="av-cell"><span>MSL</span><strong id="msl-val">480 FT</strong></div>
+      <div class="av-cell"><span>THR</span><strong id="thr-val">72%</strong></div>
+      <div class="av-cell"><span>FLAPS</span><strong id="flaps-val">0%</strong></div>
+      <div class="av-cell"><span>AgI FLR</span><strong id="flares-val">12/12</strong></div>
+      <div class="av-bar-cell">
+        <div class="av-bar-head"><span>FUEL</span><strong id="fuel-pct">74%</strong></div>
+        <div class="av-track"><div id="fuel-bar" class="av-fill amber"></div></div>
+      </div>
+      <div class="av-bar-cell">
+        <div class="av-bar-head"><span>HULL</span><strong id="hull-pct">100%</strong></div>
+        <div class="av-track"><div id="hull-bar" class="av-fill green"></div></div>
+      </div>
+      <div class="av-cell"><span>DAM</span><strong id="dam-val">42%/48%</strong></div>
+      <div class="av-cell"><span>FIRES OUT</span><strong id="fires-val">1/4</strong></div>
+    </div>
+
+    <div id="fleet-footer">24 SORTIES · 4 BIOMES · 3 AIRCRAFT · 12 UPGRADES</div>
+  </div>
+
+  <div id="crash-modal" class="overlay-card crash-card"></div>
+  <div id="debrief-modal" class="overlay-card debrief-card"></div>
+  <div id="pause-modal" class="overlay-card pause-card"></div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
