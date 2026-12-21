@@ -1,6 +1,6 @@
 [
-  { "name": "1-hero.jpg", "query": "?shot=hero&seed=42" },
-  { "name": "2-cockpit.jpg", "query": "?shot=cockpit&seed=42" },
-  { "name": "3-crash.jpg", "query": "?shot=crash&seed=42" },
-  { "name": "4-debrief.jpg", "query": "?shot=debrief&seed=42" }
+  { "name": "1-poster.jpg", "query": "?shot=poster&seed=42" },
+  { "name": "2-gameplay-forecast.jpg", "query": "?shot=hero&seed=42" },
+  { "name": "3-cockpit-wet.jpg", "query": "?shot=cockpit&seed=42" },
+  { "name": "4-dilemma-atlas.jpg", "query": "?shot=debrief&seed=42" }
 ]
